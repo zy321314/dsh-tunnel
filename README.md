@@ -1,5 +1,20 @@
 # DSH Tunnel · 外网连接
 
+## 本分支增强（1.1.7-local.1）
+
+本分支基于 luchiwanzi/dsh-tunnel 1.1.6，保留上游许可证和来源说明，增加以下功能：
+
+- DSH 加载插件后自动检测已保存节点，连接测速成功且延迟最低的节点；启动自动连接可在面板关闭。
+- 左侧“外网连接”入口直接打开完整管理面板，原有设置入口继续保留。
+- “测速并连接”支持手动重新选择节点，并显示测速进度与失败反馈。
+- 主动取消时停止测速；全部节点失败时保持未连接，已连接状态下重新测速失败则保留原连接。
+
+本增强版尚未发布到上游 npm 包。下文中的 npm 安装方式安装的是上游版本；使用本分支时，请通过本仓库的 Git 地址安装，或在 DSH 插件管理中添加本地目录。
+
+验证环境为 DSH 0.2.2-rc.5、Node.js 24；143 项测试通过。开发检查使用 `pnpm lint` 与 `pnpm test`。
+
+---
+
 **为 DeepSeek Harness 提供一条可控的出站网络：让模型请求、联网工具和 MCP 走你选的代理节点，并让国内流量保持直连。**
 
 [![npm](https://img.shields.io/npm/v/@wanziya/dsh-tunnel?label=npm&color=blue)](https://www.npmjs.com/package/@wanziya/dsh-tunnel) [![CI](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6) [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)

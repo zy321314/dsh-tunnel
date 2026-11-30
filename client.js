@@ -21,12 +21,24 @@ window.__ModuleLoader__.load({
       statusConnected: 'Connected',
       statusStopping: 'Disconnecting…',
       statusError: 'Needs attention',
+      statusStale: 'Status update pending',
+      refreshFailed: 'Status update failed. Showing the last available results.',
       badgeOn: 'On',
       badgeOff: 'Off',
       badgeBusy: 'Working',
       badgeError: 'Error',
       connection: 'Connection',
       connect: 'Connect',
+      speedConnect: 'Test & connect',
+      speedConnecting: 'Finding the fastest node…',
+      fastestConnected: 'Connected through the fastest available node:',
+      autoConnectStartup: 'Connect automatically when DSH starts',
+      autoConnectHint: 'Test the saved nodes at startup and connect through the fastest available one.',
+      autoConnectOn: 'Startup auto-connect enabled.',
+      autoConnectOff: 'Startup auto-connect disabled.',
+      statusTesting: 'Testing nodes…',
+      allNodesFailed: 'All tested nodes failed. Check the subscription or network, then test again.',
+      nodeUnavailable: 'Failed',
       disconnect: 'Disconnect',
       connecting: 'Connecting…',
       stopping: 'Stopping…',
@@ -131,12 +143,24 @@ window.__ModuleLoader__.load({
       statusConnected: '已连接',
       statusStopping: '正在断开…',
       statusError: '需要处理',
+      statusStale: '状态待更新',
+      refreshFailed: '状态更新失败，当前显示上一次获取的结果。',
       badgeOn: '已开启',
       badgeOff: '未开启',
       badgeBusy: '处理中',
       badgeError: '异常',
       connection: '连接状态',
       connect: '连接',
+      speedConnect: '测速并连接',
+      speedConnecting: '正在选择最快节点…',
+      fastestConnected: '已连接最快可用节点：',
+      autoConnectStartup: 'DSH 启动后自动连接',
+      autoConnectHint: '启动时测试已保存的节点，并自动连接延迟最低的可用节点。',
+      autoConnectOn: '已开启启动自动连接。',
+      autoConnectOff: '已关闭启动自动连接。',
+      statusTesting: '正在测速…',
+      allNodesFailed: '全部节点测速失败，请检查订阅或网络后重试。',
+      nodeUnavailable: '失败',
       disconnect: '断开',
       connecting: '正在连接…',
       stopping: '正在断开…',
@@ -229,6 +253,10 @@ window.__ModuleLoader__.load({
     };
 
     const CSS = `
+.dshtunnel-panel{height:100%;min-height:0;overflow:auto;padding:24px;padding-inline-start:max(24px,var(--dsh-frame-leading-clearance,0px))}
+.dshtunnel-autoconnect{margin-top:16px}
+.dshtunnel-progress{margin-top:12px;display:flex;align-items:center;gap:10px;color:var(--dsw-alias-label-secondary);font-size:12px}
+.dshtunnel-progress progress{flex:1;min-width:0;height:8px;accent-color:var(--dsw-alias-brand-primary)}
 .dshtunnel-root{max-width:820px;margin:0 auto;padding:18px 2px 48px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5}
 .dshtunnel-root *{box-sizing:border-box}
 .dshtunnel-head{display:flex;align-items:flex-start;gap:14px;margin:0 0 18px}
@@ -332,12 +360,13 @@ window.__ModuleLoader__.load({
 }
 `;
 
-    function request(action, payload = {}) {
+    function request(action, payload = {}, signal) {
       return fetch(API, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action, ...payload }),
+        signal,
       }).then(async (response) => {
         const data = await response.json().catch(() => null);
         if (!response.ok) throw new Error(data?.error?.message || `HTTP ${response.status}`);
@@ -370,10 +399,10 @@ window.__ModuleLoader__.load({
       return new Date(value * 1000).toLocaleDateString();
     }
 
-    function ToneIcon() {
+    function ToneIcon({ size = 22 }) {
       return h(
         'svg',
-        { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
         h('circle', { cx: 12, cy: 12, r: 8.3, stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 1.7 }),
         h('path', { d: 'M3.7 12h16.6M12 3.7c2.3 2.4 3.5 5.2 3.5 8.3s-1.2 5.9-3.5 8.3c-2.3-2.4-3.5-5.2-3.5-8.3S9.7 6.1 12 3.7Z', stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 1.5, strokeLinecap: 'round' }),
       );
@@ -395,6 +424,7 @@ window.__ModuleLoader__.load({
       const [yamlDraft, setYamlDraft] = useState('');
       const [busy, setBusy] = useState('');
       const [error, setError] = useState('');
+      const [refreshFailed, setRefreshFailed] = useState(false);
       const [notice, setNotice] = useState('');
       const [filter, setFilter] = useState('');
       const [delays, setDelays] = useState({});
@@ -415,67 +445,70 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let alive = true;
-        request('state')
-          .then((data) => {
+        let loaded = false;
+        let timer;
+        const controller = new AbortController();
+        async function refresh() {
+          try {
+            const data = await request('state', {}, controller.signal);
             if (!alive) return;
             setSnapshot(data.state);
-            // 这个值是脱敏后的展示值，不能当真实地址回填：拿它去请求必然失败，
-            // 而用户手里那份真链接会被这把假值顶掉。
-            setUrlDraft('');
-          })
-          .catch((reason) => {
-            if (alive) setError(reason.message);
-          });
+            setRefreshFailed(false);
+            if (!loaded) setError('');
+            loaded = true;
+          } catch (reason) {
+            if (alive) {
+              setRefreshFailed(true);
+              if (!loaded) setError(reason.message);
+            }
+          }
+          if (alive) timer = setTimeout(refresh, 1_000);
+        }
+        void refresh();
         return () => {
           alive = false;
+          clearTimeout(timer);
+          controller.abort();
         };
       }, []);
 
-      useEffect(() => {
-        if (busy !== 'connect' && busy !== 'disconnect') return;
-        const timer = setInterval(() => {
-          request('state')
-            .then((data) => setSnapshot(data.state))
-            .catch(() => {});
-        }, 700);
-        return () => clearInterval(timer);
-      }, [busy]);
-
       const phase = snapshot?.phase || 'idle';
       const connected = snapshot?.connected === true;
-      const working = busy !== '';
+      const transitioning = ['downloading', 'preparing', 'testing', 'starting', 'stopping'].includes(phase);
+      const cancellable = phase !== 'stopping' && (transitioning || busy === 'connect' || busy === 'autoConnect');
+      const working = busy !== '' || transitioning || refreshFailed;
       // The first connect provisions the routing databases (tens of megabytes)
       // before the core can start, so it legitimately sits in `preparing` for a
       // while. Saying so up front is the difference between "it is working" and
       // "it is stuck" for someone watching a spinner.
       const firstRun = snapshot?.geodataReady === false;
-      const status =
-        connected
-          ? t('statusConnected')
+      const status = refreshFailed
+        ? t('statusStale')
+        : phase === 'testing'
+          ? t('statusTesting')
           : phase === 'error'
             ? t('statusError')
             : phase === 'downloading'
               ? t('statusDownloading')
               : phase === 'preparing'
-                ? firstRun
-                  ? t('statusPreparingFirst')
-                  : t('statusPreparing')
+                ? t(firstRun ? 'statusPreparingFirst' : 'statusPreparing')
                 : phase === 'starting'
-                  ? firstRun
-                    ? t('statusStartingFirst')
-                    : t('statusStarting')
+                  ? t(firstRun ? 'statusStartingFirst' : 'statusStarting')
                   : phase === 'stopping'
                     ? t('statusStopping')
-                    : t('statusIdle');
-      const tone = connected
-        ? 'on'
-        : phase === 'error'
-          ? 'error'
-          : ['downloading', 'preparing', 'starting', 'stopping'].includes(phase)
-            ? 'busy'
-            : 'off';
-      const badge =
-        connected ? t('badgeOn') : phase === 'error' ? t('badgeError') : tone === 'busy' ? t('badgeBusy') : t('badgeOff');
+                    : t(connected ? 'statusConnected' : 'statusIdle');
+      const tone = refreshFailed || phase === 'error' ? 'error' : transitioning ? 'busy' : connected ? 'on' : 'off';
+      const badge = t(tone === 'error' ? 'badgeError' : tone === 'busy' ? 'badgeBusy' : connected ? 'badgeOn' : 'badgeOff');
+      const latency = snapshot?.latency;
+      const delayValues = { ...(latency?.results ?? {}), ...delays };
+      const allNodesFailed = latency?.total > 0 && latency.tested >= latency.total
+        && !Object.values(latency.results).some((value) => Number.isFinite(value));
+      const visibleError = refreshFailed
+        ? t('refreshFailed')
+        : error || (allNodesFailed ? t('allNodesFailed') : snapshot?.lastError) || '';
+      useEffect(() => {
+        if (phase === 'testing') setDelays({});
+      }, [phase]);
 
       const nodes = snapshot?.nodes || [];
       const visibleNodes = useMemo(() => {
@@ -532,7 +565,7 @@ window.__ModuleLoader__.load({
 
       async function connect() {
         const data = await perform('connect', () => request('connect'));
-        if (!data) return;
+        if (!data?.state.connected) return;
         setNotice(t('connectedNotice'));
         setBusy('test');
         try {
@@ -544,6 +577,17 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy('');
         }
+      }
+
+      async function speedConnect() {
+        setDelays({});
+        const data = await perform('autoConnect', () => request('autoConnect'));
+        if (data?.state.connected) setNotice(`${t('fastestConnected')} ${data.state.selected}`);
+      }
+
+      async function toggleAutoConnect(enabled) {
+        const data = await perform('setAutoConnect', () => request('setAutoConnect', { enabled }));
+        if (data) setNotice(t(enabled ? 'autoConnectOn' : 'autoConnectOff'));
       }
 
       async function disconnect() {
@@ -650,6 +694,7 @@ window.__ModuleLoader__.load({
       }
 
       function delayClass(value) {
+        if (value === null) return 'bad';
         if (!Number.isFinite(value)) return '';
         if (value < 350) return 'good';
         if (value < 900) return 'warn';
@@ -657,7 +702,8 @@ window.__ModuleLoader__.load({
       }
 
       function renderDelay(name) {
-        const value = delays[name];
+        const value = delayValues[name];
+        if (value === null) return t('nodeUnavailable');
         if (!Number.isFinite(value)) return '—';
         return `${value} ms`;
       }
@@ -716,22 +762,42 @@ window.__ModuleLoader__.load({
               h(Fact, { key: 'exit', label: t('exitIp'), value: snapshot.exitIp || '—' }),
               h(Fact, { key: 'core', label: t('coreVersion'), value: snapshot.coreVersion || '—' }),
             ),
+            phase === 'testing' && latency?.total > 0
+              ? h('div', { className: 'dshtunnel-progress', role: 'status', 'aria-live': 'polite' },
+                  h('span', null, `${t('testing')} ${latency.tested} / ${latency.total}`),
+                  h('progress', { value: latency.tested, max: latency.total, 'aria-label': t('statusTesting') }),
+                )
+              : null,
+            h('div', { className: 'dshtunnel-autoconnect' },
+              h('label', { className: 'dshtunnel-switch' },
+                h('input', {
+                  type: 'checkbox', checked: snapshot.subscription.autoConnect !== false,
+                  disabled: working, onChange: (event) => toggleAutoConnect(event.target.checked),
+                }),
+                h('span', { className: 'dshtunnel-switch-label' }, t('autoConnectStartup')),
+              ),
+              h('p', { className: 'dshtunnel-muted' }, t('autoConnectHint')),
+            ),
           ),
           h(
             'div',
             { className: 'dshtunnel-hero-actions' },
-            (connected || busy === 'connect')
+            h('button', {
+              type: 'button', className: 'dshtunnel-btn primary',
+              disabled: working || snapshot.subscription.nodeCount === 0, onClick: speedConnect,
+            }, t(busy === 'autoConnect' || phase === 'testing' ? 'speedConnecting' : 'speedConnect')),
+            (connected || cancellable || phase === 'stopping')
               ? h(
                   'button',
-                  { type: 'button', className: 'dshtunnel-btn danger', disabled: false, onClick: disconnect },
-                  busy === 'connect' ? t('cancel') : (busy === 'disconnect' ? t('stopping') : t('disconnect')),
+                  { type: 'button', className: 'dshtunnel-btn danger', disabled: phase === 'stopping' || busy === 'disconnect', onClick: disconnect },
+                  cancellable ? t('cancel') : (busy === 'disconnect' || phase === 'stopping' ? t('stopping') : t('disconnect')),
                 )
               : h(
                   'button',
                   {
                     type: 'button',
-                    className: 'dshtunnel-btn primary',
-                    disabled: working || nodes.length === 0,
+                    className: 'dshtunnel-btn',
+                    disabled: working || snapshot.subscription.nodeCount === 0,
                     onClick: connect,
                   },
                   busy === 'connect' ? t('connecting') : t('connect'),
@@ -744,12 +810,12 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        error
+        visibleError
           ? h(
               'div',
-              { className: 'dshtunnel-alert error', key: 'error' },
-              h('span', null, h('b', null, `${t('errorTitle')}: `), error),
-              h('button', { type: 'button', onClick: () => setError(''), 'aria-label': t('dismiss') }, '×'),
+              { className: 'dshtunnel-alert error', key: 'error', role: 'alert' },
+              h('span', null, h('b', null, `${t('errorTitle')}: `), visibleError),
+              error ? h('button', { type: 'button', onClick: () => setError(''), 'aria-label': t('dismiss') }, '×') : null,
             )
           : null,
         notice
@@ -958,7 +1024,7 @@ window.__ModuleLoader__.load({
                         : null,
                       h(
                         'span',
-                        { className: `dshtunnel-delay ${delayClass(delays[node.name])}` },
+                        { className: `dshtunnel-delay ${delayClass(delayValues[node.name])}` },
                         busy === `latency:${node.name}` ? '…' : renderDelay(node.name),
                       ),
                     ),
@@ -1054,6 +1120,10 @@ window.__ModuleLoader__.load({
       ]);
     }
 
+    function MainPanel(props) {
+      return h('div', { className: 'dshtunnel-panel' }, h(Section, props));
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
@@ -1088,6 +1158,24 @@ window.__ModuleLoader__.load({
             ),
           'tunnel: settings section',
         );
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: 'tunnel-connect',
+          locale: NS,
+          inject: () => ({
+            locale: {
+              get: () => ctx.locale.getSnapshot(),
+              subscribe: (listener) => ctx.locale.subscribe(listener),
+            },
+          }),
+        }, MainPanel));
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: 'tunnel-connect',
+          order: 17,
+          label: () => t('nav'),
+          locale: NS,
+        }, ToneIcon));
       },
     };
   },

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "External Network",
-    "description": "Connect through a subscription and route Harness network access."
+    "description": "Manage subscription nodes from the sidebar and automatically connect through the fastest available node when DSH starts."
   }
 }

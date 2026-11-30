@@ -20,6 +20,7 @@ import { pinnedFetchAny } from './lib/pinned-fetch.js';
 import { normalizeForVisit, resolveRedirect } from './lib/redirect-policy.js';
 import { assertSafeTarget } from './lib/ssrf-guard.js';
 import { describePinned, pinIpv6OnlyServers } from './lib/resolve.js';
+import { probeNodes } from './lib/node-selection.js';
 import {
   buildConfig,
   CORE_VERSION,
@@ -71,6 +72,7 @@ let state = {
   hosts: {},
   allowInsecure: false,
   directHosts: [],
+  autoConnect: true,
 };
 
 const runtime = {
@@ -157,6 +159,7 @@ export function apply(ctx, config = {}) {
   runtime.proxyDispose = null;
   runtime.generation = 0;
   runtime.stopping = false;
+  runtime.latency = { results: {}, tested: 0, total: 0 };
   state = {
     subscriptionUrl: '',
     nodes: [],
@@ -172,6 +175,7 @@ export function apply(ctx, config = {}) {
     // it from disk a moment later; the empty array here is what keeps the shape
     // valid in between.
     directHosts: [],
+    autoConnect: true,
   };
   shutdownPromise = undefined;
   taskQueue = Promise.resolve();
@@ -205,7 +209,11 @@ export function apply(ctx, config = {}) {
           properties: {
             action: {
               type: 'string',
-              description: 'One of: status, subscribe, import, connect, disconnect, select, test.',
+              description: 'One of: status, subscribe, import, connect, autoConnect, setAutoConnect, disconnect, select, test.',
+            },
+            enabled: {
+              type: 'boolean',
+              description: 'Whether to test nodes and automatically connect when DSH starts; required for setAutoConnect.',
             },
             url: {
               type: 'string',
@@ -241,6 +249,10 @@ export function apply(ctx, config = {}) {
           exec.signal.throwIfAborted();
           const action = typeof args?.action === 'string' ? args.action : '';
           if (action === 'status') return { ok: true, message: statusMessage() };
+          if (action === 'autoConnect' || action === 'setAutoConnect') {
+            await dispatch(action, args);
+            return { ok: true, message: statusMessage() };
+          }
           if (action === 'subscribe') {
             if (typeof args?.url !== 'string' || args.url.trim() === '') throw new Error('subscribe 需要 url 参数');
             await enqueue(() => updateSubscription(args.url));
@@ -269,7 +281,7 @@ export function apply(ctx, config = {}) {
             const result = await testEgress();
             return { ok: true, message: `出口 IP：${result.ip}（${result.latencyMs} ms）` };
           }
-          throw new Error('action 必须是 status、subscribe、connect、disconnect、select 或 test');
+          throw new Error('action 必须是 status、subscribe、import、connect、autoConnect、setAutoConnect、disconnect、select 或 test');
         },
       }),
     'tunnel: agent tool',
@@ -279,6 +291,19 @@ export function apply(ctx, config = {}) {
     () => () => shutdown(),
     'tunnel: runtime lifecycle',
   );
+
+  ctx.effect(() => {
+    let stopped = false;
+    ready.then(() => {
+      if (stopped || runtime.disposed || runtime.cancelRequested || runtime.phase === 'error' || !state.autoConnect) return;
+      if (state.nodes.length === 0 && state.subscriptionUrl === '') return;
+      return enqueue(() => {
+        if (stopped || runtime.disposed || runtime.cancelRequested) return;
+        return connectInternal({ selectFastest: true });
+      });
+    }).catch((error) => log('warn', `启动自动连接失败：${errorMessage(error)}`));
+    return () => { stopped = true; };
+  }, 'tunnel: startup auto connect');
 }
 
 /**
@@ -352,6 +377,7 @@ async function loadState() {
   state.hosts = sanitizeHosts(parsed.hosts);
   state.selected = typeof parsed.selected === 'string' ? parsed.selected : '';
   state.allowInsecure = parsed.allowInsecure === true;
+  state.autoConnect = parsed.autoConnect !== false;
   state.directHosts = Array.isArray(parsed.directHosts)
     ? parsed.directHosts.filter((item) => typeof item === 'string' && item.trim() !== '').slice(0, 200)
     : [];
@@ -376,6 +402,7 @@ async function saveState() {
       nodes: state.nodes,
       selected: state.selected,
       allowInsecure: state.allowInsecure,
+      autoConnect: state.autoConnect,
       directHosts: Array.isArray(state.directHosts) ? state.directHosts : [],
     },
     null,
@@ -498,6 +525,7 @@ function publicState() {
     port: runtime.port,
     coreVersion: runtime.coreVersion,
     exitIp: runtime.exitIp,
+    latency: runtime.latency ?? { results: {}, tested: 0, total: 0 },
     lastError: runtime.lastError,
     group: runtime.group,
     coreAvailable: existsSync(resolveCorePath(configuredCorePath)),
@@ -521,6 +549,7 @@ function publicState() {
       userinfo: state.userinfo,
       nodeCount: activeNodes().length,
       allowInsecure: state.allowInsecure,
+      autoConnect: state.autoConnect,
     },
     nodes: state.nodes.map((node) => ({ name: node.name, type: node.type, insecure: node.insecure === true, hidden: node.insecure === true && state.allowInsecure !== true })),
     selected: state.selected,
@@ -536,6 +565,8 @@ function statusMessage() {
   const preview = usable.slice(0, 12).map((node) => node.name).join('、');
   const more = usable.length > 12 ? ` 等 ${usable.length} 个` : '';
   const inventory = preview === '' ? '' : `；节点：${preview}${more}`;
+  if (runtime.phase === 'testing') return `正在测速 ${runtime.latency?.tested ?? 0}/${runtime.latency?.total ?? 0}${location}`;
+  if (['preparing', 'downloading', 'starting', 'stopping'].includes(runtime.phase)) return `连接状态：${runtime.phase}${location}`;
   if (runtime.connected) {
     const exit = runtime.exitIp ? `，出口 IP ${runtime.exitIp}` : '';
     return `已连接${location}（本地端口 ${runtime.port}${exit}）${inventory}`;
@@ -618,6 +649,18 @@ async function dispatch(action, message) {
   }
   if (action === 'clear') {
     await enqueue(clearSubscription);
+    return { state: publicState() };
+  }
+  if (action === 'autoConnect') {
+    await enqueue(() => connectInternal({ selectFastest: true }));
+    return { state: publicState() };
+  }
+  if (action === 'setAutoConnect') {
+    if (typeof message.enabled !== 'boolean') throw new Error('enabled 必须为布尔值');
+    await enqueue(async () => {
+      state.autoConnect = message.enabled;
+      await saveState();
+    });
     return { state: publicState() };
   }
   if (action === 'connect') {
@@ -848,6 +891,7 @@ async function importSubscription(rawContent) {
 }
 
 async function applySubscription(result, options) {
+  runtime.latency = { results: {}, tested: 0, total: 0 };
   state.subscriptionUrl = options.url;
   state.nodes = result.nodes;
   state.hosts = result.hosts ?? {};
@@ -866,6 +910,7 @@ async function applySubscription(result, options) {
 
 async function clearSubscription() {
   if (runtime.connected) throw new Error('请先断开连接，再删除订阅');
+  runtime.latency = { results: {}, tested: 0, total: 0 };
   state = {
     subscriptionUrl: '',
     nodes: [],
@@ -879,6 +924,7 @@ async function clearSubscription() {
     // Removing a subscription clears what came with it, but the direct list is
     // the user's own setting and is not part of the subscription — it survives.
     directHosts: Array.isArray(state.directHosts) ? state.directHosts : [],
+    autoConnect: state.autoConnect,
   };
   runtime.lastError = null;
   await removeConfig();
@@ -886,12 +932,24 @@ async function clearSubscription() {
   return publicState();
 }
 
-async function connectInternal() {
+async function connectInternal({ selectFastest = false } = {}) {
   if (runtime.disposed) throw new Error('插件已卸载');
-  if (runtime.connected) return publicState();
+  if (runtime.connected) {
+    if (selectFastest) {
+      try {
+        await selectFastestNode();
+      } catch (error) {
+        if (!runtime.cancelRequested) throw error;
+      } finally {
+        if (runtime.connected) setPhase('connected');
+      }
+    }
+    return publicState();
+  }
   if (runtime.proxyDispose !== null || runtime.coreHandle !== null) await teardownRuntime();
 
   runtime.lastError = null;
+  runtime.latency = { results: {}, tested: 0, total: 0 };
   runtime.connectAbort = new AbortController();
   runtime.cancelRequested = false;
   setPhase('preparing');
@@ -1045,6 +1103,8 @@ async function connectInternal() {
     if (selectedToUse !== '') {
       await selectOnCore(group, selectedToUse);
     }
+    if (selectFastest) await selectFastestNode();
+    throwIfCancelled();
     await installProxy(mixedPort);
     throwIfCancelled();
     runtime.connected = true;
@@ -1066,6 +1126,7 @@ async function connectInternal() {
     await teardownRuntime();
     runtime.lastError = cancelled ? null : message;
     setPhase(cancelled ? 'idle' : 'error');
+    if (cancelled) return publicState();
     throw error;
   }
 }
@@ -1166,6 +1227,7 @@ async function disconnectInternal() {
   setPhase('stopping');
   await teardownRuntime();
   runtime.lastError = null;
+  runtime.latency = { results: {}, tested: 0, total: 0 };
   runtime.exitIp = null;
   setPhase('idle');
   return publicState();
@@ -1267,39 +1329,49 @@ async function selectOnCore(group, name) {
   });
 }
 
+async function selectFastestNode() {
+  throwIfCancelled();
+  setPhase('testing');
+  const names = activeNodes()
+    .filter((node) => !['direct', 'dns', 'reject'].includes(node.type))
+    .map((node) => node.name);
+  runtime.latency = { results: {}, tested: 0, total: names.length };
+  const result = await probeNodes(names, delayFor, {
+    signal: runtime.connectAbort?.signal,
+    onProgress: (progress) => { runtime.latency = progress; },
+  });
+  throwIfCancelled();
+  const selected = result.ranked[0];
+  if (selected === undefined) throw new Error('测速未找到可用节点，请检查网络或更新订阅后重试');
+  await selectOnCore(runtime.group, selected);
+  throwIfCancelled();
+  state.selected = selected;
+  runtime.exitIp = null;
+  await saveState();
+}
+
 async function measureLatency(name) {
   if (!runtime.connected || runtime.apiPort === null || runtime.secret === null) {
     throw new Error('请先连接后再测速');
   }
   if (name.trim() !== '') {
-    const delay = await delayFor(name.trim());
+    const delay = await delayFor(name.trim(), runtime.connectAbort?.signal);
     return { results: { [name.trim()]: delay } };
   }
-  // 只测能用的节点：隐藏节点在内核的组里根本不存在，测了只会全部返回 null。
   const usable = activeNodes();
   const names = usable.map((node) => node.name).slice(0, 80);
-  const results = {};
-  let cursor = 0;
-  const workers = Array.from({ length: 4 }, async () => {
-    while (cursor < names.length) {
-      const current = names[cursor++];
-      try {
-        results[current] = await delayFor(current);
-      } catch {
-        results[current] = null;
-      }
-    }
-  });
-  await Promise.all(workers);
-  return { results, tested: names.length, total: usable.length };
+  const result = await probeNodes(names, delayFor, { signal: runtime.connectAbort?.signal });
+  runtime.latency = { results: result.results, tested: result.tested, total: usable.length };
+  return { results: result.results, tested: result.tested, total: usable.length };
 }
 
-async function delayFor(name) {
+async function delayFor(name, signal) {
   const params = new URLSearchParams({ timeout: '3000', url: DELAY_URL });
+  const timeout = AbortSignal.timeout(6_000);
   const info = await coreFetch(runtime.apiPort, runtime.secret, `/proxies/${encodeURIComponent(name)}/delay?${params.toString()}`, {
-    signal: AbortSignal.timeout(6_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  return info !== null && typeof info === 'object' && Number.isFinite(info.delay) ? info.delay : null;
+  return info !== null && typeof info === 'object' && Number.isFinite(info.delay) && info.delay > 0 ? info.delay : null;
 }
 
 async function testEgress() {

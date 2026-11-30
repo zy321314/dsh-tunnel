@@ -1,5 +1,20 @@
 # DSH Tunnel · Outbound Network
 
+## Branch enhancements (1.1.7-local.1)
+
+This branch is based on luchiwanzi/dsh-tunnel 1.1.6 and retains its license and attribution.
+
+- Test saved nodes when DSH loads the plugin, then connect through the fastest successful node. Startup connection can be disabled in the panel.
+- Open the complete management panel from the left sidebar. The existing settings entry remains available.
+- Use “Test & connect” to choose a node again, with progress and failure feedback.
+- Cancel active probes on request. If every startup probe fails, stay disconnected; if a later retest fails, retain the existing connection.
+
+This enhanced version has not been published to the upstream npm package. The npm commands below install the upstream version. Install this branch using this repository's Git URL or add its local directory in DSH plugin management.
+
+Validated with DSH 0.2.2-rc.5 and Node.js 24: 143 tests passed. Run `pnpm lint` and `pnpm test` for development checks.
+
+---
+
 **A controllable outbound network for DeepSeek Harness: model requests, web tools and MCP traffic go through the proxy node you pick, while domestic traffic stays direct.**
 
 [![npm](https://img.shields.io/npm/v/@wanziya/dsh-tunnel?label=npm&color=blue)](https://www.npmjs.com/package/@wanziya/dsh-tunnel) [![CI](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6) [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)

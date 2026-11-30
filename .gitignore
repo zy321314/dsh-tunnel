@@ -6,3 +6,8 @@ node_modules/
 *.log
 .DS_Store
 .github-tools/
+.tools/
+state.json
+config.yaml
+GeoSite.dat
+GeoIP.dat

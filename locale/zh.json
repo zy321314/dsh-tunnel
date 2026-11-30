@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "外网连接",
-    "description": "通过订阅链接管理代理节点，让 Harness 访问外网。"
+    "description": "从侧边栏管理订阅节点，DSH 启动后自动测速并连接最快可用节点。"
   }
 }

@@ -28,6 +28,8 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function boot({
   nodes = [demoNode],
   autoConnect = false,
+  autoSelectFastest = false,
+  nodeDelays = null,
   ipv6 = false,
   mutateState = null,
   // 假内核模式：subprocess.spawn 被测试桩接住，起一个最小的 mihomo HTTP API。
@@ -63,7 +65,7 @@ export async function boot({
   const seed = {
     version: 1, subscriptionUrl: '', nodes, selected: nodes[0]?.name ?? '', updatedAt: null,
     format: 'yaml', warnings: [], userinfo: null, hosts: {}, allowInsecure: false,
-    ipv6, directHosts: [], autoConnect,
+    ipv6, directHosts: [], autoConnect, autoSelectFastest,
   };
   if (typeof mutateState === 'function') mutateState(seed);
   await writeFile(stateFile, typeof rawState === 'string' ? rawState : JSON.stringify(seed, null, 2));
@@ -77,6 +79,7 @@ export async function boot({
       fakeCore,
       egress,
       nodeDelay,
+      nodeDelays,
       egressDelayMs,
       slowCheckMs,
       proxyDisposeDelayMs,

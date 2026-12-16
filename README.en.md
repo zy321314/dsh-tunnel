@@ -1,5 +1,16 @@
 # DSH Tunnel · Outbound Network
 
+## Fork enhancements (1.1.7-local.2)
+
+This branch is based on upstream luchiwanzi/dsh-tunnel 1.1.7 and retains the license and attribution. It integrates:
+
+- A left-sidebar **External Network** entry opening the complete panel; the existing settings entry remains available.
+- **Test & connect** probes saved nodes and chooses the fastest reachable one, with progress feedback. Failed retests keep an existing connection; cancellation ends normally.
+- Startup auto-connect and its switch follow the upstream implementation. The added **Test nodes and use the fastest on startup** switch is off by default, and applies only when startup auto-connect is on. With it off, startup uses the selected node. If all startup probes fail, the plugin remains disconnected.
+
+This enhanced version is for this fork only. The npm `@wanziya/dsh-tunnel` package remains upstream. Install the fork with the Git spec `github:zy321314/dsh-tunnel`.
+
+
 **A controllable outbound network for DeepSeek Harness: model requests, web tools and MCP traffic go through the proxy node you pick, while domestic traffic stays direct.**
 
 [![npm](https://img.shields.io/npm/v/@wanziya/dsh-tunnel?label=npm&color=blue)](https://www.npmjs.com/package/@wanziya/dsh-tunnel) [![CI](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6) [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)

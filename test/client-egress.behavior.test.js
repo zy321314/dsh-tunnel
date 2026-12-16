@@ -93,8 +93,8 @@ function mountSettings(stateFor, locale = 'zh', respond = null) {
           if (typeof dispose === 'function') dispose();
         };
       },
-      register(_meta, Component) {
-        Section = Component;
+      register(meta, Component) {
+        if (meta.name === 'settings.section') Section = Component;
         return () => {};
       },
     },
@@ -352,7 +352,7 @@ test('点一次「连接」只能触发一次出口检测：前端不能再额�
   });
   try {
     await harness.view.flush();
-    const connect = findByText(harness.view.tree, '连接');
+    const connect = find(harness.view.tree, (node) => node.type === 'button' && textOf(node) === '连接');
     assert.ok(connect !== null, '未连接时必须能点连接');
     connect.props.onClick();
     await harness.view.flush();
@@ -383,7 +383,7 @@ test('出口探测失败时只出现黄色降级提示，不出现红色「操�
   });
   try {
     await harness.view.flush();
-    findByText(harness.view.tree, '连接').props.onClick();
+    find(harness.view.tree, (node) => node.type === 'button' && textOf(node) === '连接').props.onClick();
     await harness.view.flush();
     // 心跳把 egress=checking → failed 同步回来。
     await harness.view.flush(2300);
@@ -420,7 +420,7 @@ test('用户取消连接后不出现红色「操作失败」（P2）', async () 
   });
   try {
     await harness.view.flush();
-    findByText(harness.view.tree, '连接').props.onClick();
+    find(harness.view.tree, (node) => node.type === 'button' && textOf(node) === '连接').props.onClick();
     await harness.view.flush();
     const cancel = findByText(harness.view.tree, '取消');
     assert.ok(cancel !== null, '连接中必须能取消');

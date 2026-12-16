@@ -128,7 +128,15 @@ window.__ModuleLoader__.load({
       autoConnectHint: 'When on, DSH reconnects with the selected node every time it starts. This switch is yours alone: connecting or disconnecting does not change it.',
       autoConnectOn: 'Auto-connect enabled. DSH will connect on the next start.',
       autoConnectOff: 'Auto-connect disabled. DSH will start disconnected next time.',
-      autoConnectNote: 'Off by default. When on, DSH connects automatically at every start; connecting or disconnecting now does not change this switch.',
+      autoConnectNote: 'Off by default. When on, DSH connects automatically at every start; connecting or disconnecting now does not change this switch. With fastest-node selection off, startup uses the selected node.',
+      autoSelectFastest: 'Test nodes and use the fastest on startup',
+      autoSelectFastestHint: 'When startup auto-connect is on, test saved nodes and connect through the fastest reachable one. Turn off to keep the selected node.',
+      autoSelectFastestOn: 'Startup will test nodes and use the fastest reachable one.',
+      autoSelectFastestOff: 'Startup will use the selected node.',
+      speedConnect: 'Test & connect',
+      speedConnecting: 'Finding the fastest node…',
+      statusTesting: 'Testing nodes…',
+      fastestConnected: 'Connected through the fastest available node:',
     };
 
     const zh = {
@@ -251,7 +259,15 @@ window.__ModuleLoader__.load({
       autoConnectHint: '开启后，每次打开 DSH 都会用当前节点自动连接。这个开关只由你手动控制，连接或断开都不会改变它。',
       autoConnectOn: '已开启自动连接，下次打开 DSH 会自动连接。',
       autoConnectOff: '已关闭自动连接，下次打开 DSH 为未连接状态。',
-      autoConnectNote: '默认关闭。开启后每次打开 DSH 都会自动连接；手动连接或断开不会改变这个开关。',
+      autoConnectNote: '默认关闭。开启后每次打开 DSH 都会自动连接；手动连接或断开不会改变这个开关。关闭“启动时测速并选择最快节点”后，启动沿用当前选中节点。',
+      autoSelectFastest: '启动时测速并选择最快节点',
+      autoSelectFastestHint: '开启启动自动连接后生效：测试已保存的节点，连接延迟最低的可用节点；关闭后沿用当前选中节点。',
+      autoSelectFastestOn: '已开启启动测速选节点。',
+      autoSelectFastestOff: '已关闭启动测速，沿用当前选中节点。',
+      speedConnect: '测速并连接',
+      speedConnecting: '正在选择最快节点…',
+      statusTesting: '正在测速…',
+      fastestConnected: '已连接最快可用节点：',
     };
 
     const CSS = `
@@ -297,6 +313,9 @@ window.__ModuleLoader__.load({
 .dshtunnel-autoconnect input:disabled{cursor:not-allowed;opacity:.55}
 .dshtunnel-autoconnect-label{font-weight:600}
 .dshtunnel-autoconnect-note{flex:0 0 100%;margin:0;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1.5}
+.dshtunnel-panel{height:100%;min-height:0;overflow:auto;padding:24px;padding-inline-start:max(24px,var(--dsh-frame-leading-clearance,0px))}
+.dshtunnel-progress{margin-top:12px;display:flex;align-items:center;gap:10px;color:var(--dsw-alias-label-secondary);font-size:12px}
+.dshtunnel-progress progress{flex:1;min-width:0;height:8px;accent-color:var(--dsw-alias-brand-primary)}
 .dshtunnel-btn{appearance:none;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);height:36px;padding:0 14px;border-radius:10px;font:inherit;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;transition:background .15s ease,border-color .15s ease,opacity .15s ease}
 .dshtunnel-btn:hover:not(:disabled){background:var(--dsw-alias-bg-overlay)}
 .dshtunnel-btn:disabled{opacity:1;cursor:not-allowed;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
@@ -420,10 +439,10 @@ window.__ModuleLoader__.load({
       return new Date(value * 1000).toLocaleDateString();
     }
 
-    function ToneIcon() {
+    function ToneIcon({ size = 22 } = {}) {
       return h(
         'svg',
-        { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
         h('circle', { cx: 12, cy: 12, r: 8.3, stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 1.7 }),
         h('path', { d: 'M3.7 12h16.6M12 3.7c2.3 2.4 3.5 5.2 3.5 8.3s-1.2 5.9-3.5 8.3c-2.3-2.4-3.5-5.2-3.5-8.3S9.7 6.1 12 3.7Z', stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 1.5, strokeLinecap: 'round' }),
       );
@@ -499,13 +518,13 @@ window.__ModuleLoader__.load({
       // 自动连接是**后端**发起的：busy 一直是空的，但后端确实在 preparing /
       // downloading / starting。只看 busy 决定要不要轮询，会让设置页停在打开
       // 那一刻的进度文案上 —— 首次连接要 1~2 分钟，用户会以为卡死。
-      const backendConnecting = phase === 'preparing' || phase === 'downloading' || phase === 'starting';
+      const backendConnecting = phase === 'preparing' || phase === 'downloading' || phase === 'starting' || phase === 'testing';
 
       useEffect(() => {
         // 页面必须能发现「后端自己变了」：agent 调用 connect/disconnect、内核崩溃、
         // 自动连接在 1.2s 延迟窗口内完成 —— 这些都不会改变本组件的 busy，也不能
         // 指望上一份快照里已经出现 preparing。所以始终保留心跳；忙态/探测中加快。
-        const fast = busy === 'connect' || busy === 'disconnect' || backendConnecting || egressChecking;
+        const fast = busy === 'connect' || busy === 'disconnect' || busy === 'autoConnect' || backendConnecting || egressChecking;
         const intervalMs = fast ? 700 : 2000;
         const timer = setInterval(() => {
           request('state')
@@ -515,14 +534,16 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer);
       }, [busy, backendConnecting, egressChecking]);
 
-      const working = busy !== '';
+      const working = busy !== '' || phase === 'testing';
       // The first connect provisions the routing databases (tens of megabytes)
       // before the core can start, so it legitimately sits in `preparing` for a
       // while. Saying so up front is the difference between "it is working" and
       // "it is stuck" for someone watching a spinner.
       const firstRun = snapshot?.geodataReady === false;
       const status =
-        connected
+        phase === 'testing'
+          ? t('statusTesting')
+          : connected
           ? egressFailed
             ? t('statusConnectedDegraded')
             : t('statusConnected')
@@ -541,7 +562,9 @@ window.__ModuleLoader__.load({
                   : phase === 'stopping'
                     ? t('statusStopping')
                     : t('statusIdle');
-      const tone = connected
+      const tone = phase === 'testing'
+        ? 'busy'
+        : connected
         ? egressFailed
           ? 'warn'
           : 'on'
@@ -562,6 +585,8 @@ window.__ModuleLoader__.load({
               : t('badgeOff');
 
       const nodes = snapshot?.nodes || [];
+      const latency = snapshot?.latency;
+      const delayValues = { ...(latency?.results ?? {}), ...delays };
       const visibleNodes = useMemo(() => {
         const query = filter.trim().toLowerCase();
         if (query === '') return nodes;
@@ -738,6 +763,17 @@ window.__ModuleLoader__.load({
         if (data) setNotice(next ? t('autoConnectOn') : t('autoConnectOff'));
       }
 
+      async function toggleAutoSelectFastest(next) {
+        const data = await perform('autoSelectFastest', () => request('setAutoSelectFastest', { autoSelectFastest: next }));
+        if (data) setNotice(next ? t('autoSelectFastestOn') : t('autoSelectFastestOff'));
+      }
+
+      async function speedConnect() {
+        setDelays({});
+        const data = await perform('autoConnect', () => request('autoConnect'));
+        if (data?.state.connected) setNotice(`${t('fastestConnected')} ${data.state.selected}`);
+      }
+
       async function toggleAllowInsecure(next) {
         if (connected) {
           setError(t('updateNeedsDisconnect'));
@@ -755,7 +791,7 @@ window.__ModuleLoader__.load({
       }
 
       function renderDelay(name) {
-        const value = delays[name];
+        const value = delayValues[name];
         if (!Number.isFinite(value)) return '—';
         return `${value} ms`;
       }
@@ -839,6 +875,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dshtunnel-hero-actions' },
+            h('button', { type: 'button', className: 'dshtunnel-btn primary', disabled: working || (snapshot.subscription.nodeCount ?? 0) === 0, onClick: speedConnect }, t(busy === 'autoConnect' || phase === 'testing' ? 'speedConnecting' : 'speedConnect')),
             // 自动连接进行中 connected 还是 false、busy 也是空的，但后端已经
             // 支持取消（disconnect 会递增断开代号，随时能中止这次连接）。
             // 这里不给「取消」入口，用户就只能再点一次「连接」去排队等它跑完。
@@ -888,11 +925,18 @@ window.__ModuleLoader__.load({
               }),
               h('span', { className: 'dshtunnel-autoconnect-label' }, t('autoConnect')),
             ),
+            h('label', { className: 'dshtunnel-autoconnect', key: 'auto-select-fastest', title: t('autoSelectFastestHint') },
+              h('input', { type: 'checkbox', checked: snapshot.subscription.autoSelectFastest === true, disabled: working, onChange: (event) => toggleAutoSelectFastest(event.target.checked), 'aria-label': t('autoSelectFastest') }),
+              h('span', { className: 'dshtunnel-autoconnect-label' }, t('autoSelectFastest')),
+            ),
           ),
           // 说明文字放在整张卡片底部、横跨整行：塞进上面那列会把按钮一起
           // 撑宽（列宽由最宽的子元素决定），用户看到的就是两个巨大的按钮。
           h('p', { className: 'dshtunnel-autoconnect-note' }, t('autoConnectNote')),
         ),
+        phase === 'testing' && latency?.total > 0
+          ? h('div', { className: 'dshtunnel-progress', role: 'status', 'aria-live': 'polite' }, h('span', null, `${t('testing')} ${latency.tested} / ${latency.total}`), h('progress', { value: latency.tested, max: latency.total, 'aria-label': t('statusTesting') }))
+          : null,
 
         // 已连接但出口检测失败：连接状态保留（内核确实起来了），但必须让用户
         // 看到「流量可能出不去」。自动连接场景下用户不在设置页，这条提示是
@@ -1146,7 +1190,7 @@ window.__ModuleLoader__.load({
                         : null,
                       h(
                         'span',
-                        { className: `dshtunnel-delay ${delayClass(delays[node.name])}` },
+                        { className: `dshtunnel-delay ${delayClass(delayValues[node.name])}` },
                         busy === `latency:${node.name}` ? '…' : renderDelay(node.name),
                       ),
                     ),
@@ -1242,6 +1286,10 @@ window.__ModuleLoader__.load({
       ]);
     }
 
+    function TunnelMainPanel(props) {
+      return h('div', { className: 'dshtunnel-panel' }, h(Section, props));
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
@@ -1275,6 +1323,19 @@ window.__ModuleLoader__.load({
               ),
             ),
           'tunnel: settings section',
+        );
+        ctx.effect(
+          () => ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main', key: 'tunnel-connect', locale: NS,
+            inject: () => ({ locale: { get: () => ctx.locale.getSnapshot(), subscribe: (listener) => ctx.locale.subscribe(listener) } }),
+          }, TunnelMainPanel)),
+          'tunnel: main panel',
+        );
+        ctx.effect(
+          () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist', id: 'tunnel-connect', order: 17, label: () => t('nav'), locale: NS,
+          }, ToneIcon)),
+          'tunnel: sidebar entry',
         );
       },
     };

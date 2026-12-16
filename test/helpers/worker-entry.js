@@ -138,7 +138,10 @@ function startFakeCoreApi(configPath) {
   const port = Number((/external-controller:\s*127\.0\.0\.1:(\d+)/.exec(text) || [])[1] || 0);
   const secret = ((/(?:^|\n)secret:\s*"?([^"\n]+)"?/.exec(text) || [])[1] || '').trim();
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    const bodyPromise = new Promise((resolve) => req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))));
     const send = (status, payload) => {
       const body = payload === undefined ? '' : JSON.stringify(payload);
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -152,6 +155,15 @@ function startFakeCoreApi(configPath) {
     const url = new URL(req.url, 'http://127.0.0.1');
     // 内核自己发起的节点延迟测试：/proxies/<node>/delay
     if (url.pathname.endsWith('/delay')) {
+      const nodeName = decodeURIComponent(url.pathname.slice('/proxies/'.length, -'/delay'.length));
+      coreStats.delayRequests.push(nodeName);
+      const nodeDelays = workerData.nodeDelays;
+      if (nodeDelays && typeof nodeDelays === 'object' && Object.prototype.hasOwnProperty.call(nodeDelays, nodeName)) {
+        const delay = nodeDelays[nodeName];
+        if (delay === null || delay <= 0) send(504, { message: 'Timeout' });
+        else send(200, { delay });
+        return;
+      }
       if (workerData.nodeDelay === false) {
         send(504, { message: 'Timeout' });
         return;
@@ -161,6 +173,8 @@ function startFakeCoreApi(configPath) {
     }
     if (url.pathname.startsWith('/proxies/')) {
       if (req.method === 'PUT') {
+        const body = await bodyPromise;
+        coreStats.selected.push(JSON.parse(body || '{}'));
         send(204, undefined);
         return;
       }
@@ -197,7 +211,7 @@ function fakeCheckHandle() {
 }
 
 // 假内核的统计与崩溃入口：内核退出路径（failFromCoreExit）必须能被测试触发。
-const coreStats = { spawns: 0, terminations: 0 };
+const coreStats = { spawns: 0, terminations: 0, delayRequests: [], selected: [] };
 let activeFakeCore = null;
 
 /** 真正的内核进程替身：起 API server；done 默认永不落定，崩溃时可显式结束。 */

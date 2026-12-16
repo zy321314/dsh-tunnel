@@ -1,5 +1,16 @@
 # DSH Tunnel · 外网连接
 
+## fork 增强（1.1.7-local.2）
+
+本分支以上游 luchiwanzi/dsh-tunnel 的 1.1.7 实现为主体，保留上游许可证和出处，整合以下功能：
+
+- 左侧栏提供「外网连接」入口，直接打开完整管理面板；原设置页入口保留。
+- 「测速并连接」手动测试已保存节点并选择可用节点中延迟最低的一项，显示进度；测速失败保留原连接，主动取消正常结束。
+- 启动自动连接和自动连接开关沿用上游实现。新增「启动时测速并选择最快节点」开关：默认关闭，仅在启动自动连接开启时生效；关闭后启动沿用当前选中节点。启动测速失败时保持未连接，不安装代理。
+
+本增强版仅用于此 fork，npm 上的 `@wanziya/dsh-tunnel` 仍是上游版本。使用 Git 地址 `github:zy321314/dsh-tunnel` 安装本分支。
+
+
 **为 DeepSeek Harness 提供一条可控的出站网络：让模型请求、联网工具和 MCP 走你选的代理节点，并让国内流量保持直连。**
 
 [![npm](https://img.shields.io/npm/v/@wanziya/dsh-tunnel?label=npm&color=blue)](https://www.npmjs.com/package/@wanziya/dsh-tunnel) [![CI](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luchiwanzi/dsh-tunnel/actions/workflows/ci.yml) ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6) [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)

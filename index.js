@@ -22,6 +22,7 @@ import { assertSafeTarget } from './lib/ssrf-guard.js';
 import { describePinned, pinIpv6OnlyServers } from './lib/resolve.js';
 import { addConnectWarning, clearConnectWarnings } from './lib/notices.js';
 import { renameWithRetry } from './lib/atomic-write.js';
+import { probeNodes } from './lib/node-selection.js';
 import {
   buildConfig,
   CORE_VERSION,
@@ -94,6 +95,7 @@ let state = {
    * 再也等不到下次自动重连。
    */
   autoConnect: false,
+  autoSelectFastest: false,
 };
 
 const runtime = {
@@ -122,6 +124,7 @@ const runtime = {
    * `generation` 兜住（断开/崩溃/重连都会递增）。
    */
   egressEpoch: 0,
+  latency: { results: {}, tested: 0, total: 0 },
   lastError: null,
   coreHandle: null,
   coreAbort: null,
@@ -250,6 +253,7 @@ export function apply(ctx, config = {}) {
   runtime.egressEpoch = 0;
   runtime.egress = { status: 'unknown', message: null, latencyMs: null };
   runtime.lastError = null;
+  runtime.latency = { results: {}, tested: 0, total: 0 };
   runtime.coreHandle = null;
   runtime.coreAbort = null;
   runtime.connectAbort = null;
@@ -280,6 +284,7 @@ export function apply(ctx, config = {}) {
     directHosts: [],
     // 自动连接同理：这里先置 false，真正的值由 loadState 从磁盘读回。
     autoConnect: false,
+    autoSelectFastest: false,
   };
   // 上一个实例可能还留着一个没到点的自动连接定时器：它跑起来会对着新实例的
   // runtime 发起连接（代号在 apply 里刚归零，比对永远成立），必须取消。
@@ -509,6 +514,7 @@ async function loadState() {
   // 只有明确的 true 才算「开启」：旧版本没有这个字段，缺省即关闭，
   // 升级上来的用户不会因为我们读错一个 undefined 就在启动时被连上代理。
   state.autoConnect = parsed.autoConnect === true;
+  state.autoSelectFastest = parsed.autoSelectFastest === true;
   // 用 activeNodes()：被安全策略隐藏的节点不能当默认选中项。
   const loadable = activeNodes();
   if (!loadable.some((node) => node.name === state.selected)) state.selected = loadable[0]?.name ?? '';
@@ -548,6 +554,7 @@ function serializeState(overrides) {
       directHosts: Array.isArray(state.directHosts) ? state.directHosts : [],
       // 落盘的就是用户设置本身，启动时按它决定要不要自动连接。
       autoConnect,
+      autoSelectFastest: state.autoSelectFastest === true,
     },
     null,
     2,
@@ -759,7 +766,9 @@ function publicState() {
       ipv6: state.ipv6 === true,
       // 自动连接开关的当前值，设置页据此渲染复选框。
       autoConnect: state.autoConnect === true,
+      autoSelectFastest: state.autoSelectFastest === true,
     },
+    latency: runtime.latency,
     nodes: state.nodes.map((node) => ({ name: node.name, type: node.type, insecure: node.insecure === true, hidden: node.insecure === true && state.allowInsecure !== true })),
     selected: state.selected,
     directHosts: Array.isArray(state.directHosts) ? state.directHosts : [],
@@ -948,6 +957,25 @@ async function dispatch(action, message) {
         await saveState();
       }
     });
+    return { state: publicState() };
+  }
+  if (action === 'setAutoSelectFastest') {
+    if (typeof message.autoSelectFastest !== 'boolean') throw new Error('autoSelectFastest 必须为布尔值');
+    await enqueue(async () => {
+      if (state.autoSelectFastest === message.autoSelectFastest) return;
+      state.autoSelectFastest = message.autoSelectFastest;
+      await saveState();
+    });
+    return { state: publicState() };
+  }
+  if (action === 'autoConnect') {
+    if (runtime.connected) {
+      try { await selectFastestNode(); } catch (error) { if (!runtime.cancelRequested) throw error; }
+      finally { if (runtime.connected) setPhase('connected'); }
+      return { state: publicState() };
+    }
+    const epoch = runtime.userDisconnectEpoch;
+    await enqueue(() => connectInternal(epoch, { selectFastest: true }));
     return { state: publicState() };
   }
   if (action === 'setAutoConnect') {
@@ -1199,6 +1227,7 @@ async function clearSubscription() {
     directHosts: Array.isArray(state.directHosts) ? state.directHosts : [],
     // 自动连接也是用户自己的设置：删订阅不等于关掉它。
     autoConnect: state.autoConnect === true,
+    autoSelectFastest: state.autoSelectFastest === true,
   };
   runtime.lastError = null;
   await removeConfig();
@@ -1331,7 +1360,7 @@ function scheduleAutoConnect() {
     if (epoch !== runtime.userDisconnectEpoch) return;
     // 走 enqueue：自动连接与用户点击共用同一条串行队列，不会两个内核
     // 同时被拉起来。
-    enqueue(() => connectInternal(epoch)).catch((error) => {
+    enqueue(() => connectInternal(epoch, { selectFastest: state.autoSelectFastest === true })).catch((error) => {
       // 启动期没有界面可弹窗，只落日志；状态页仍会显示 lastError。
       const logger = hostContext?.logger;
       const message = errorMessage(error);
@@ -1346,10 +1375,21 @@ function scheduleAutoConnect() {
  *   就说明这条连接已经被用户取消，必须直接放弃，否则用户点了断开、界面也
  *   回到了 idle，队列一空它又会把内核拉起来。
  */
-async function connectInternal(epoch) {
+async function connectInternal(epoch, { selectFastest = false } = {}) {
   if (runtime.disposed) throw new Error('插件已卸载');
   if (typeof epoch === 'number' && epoch !== runtime.userDisconnectEpoch) throw cancelledError();
-  if (runtime.connected) return publicState();
+  if (runtime.connected) {
+    if (selectFastest) {
+      try {
+        await selectFastestNode();
+      } catch (error) {
+        if (!runtime.cancelRequested) throw error;
+      } finally {
+        if (runtime.connected) setPhase('connected');
+      }
+    }
+    return publicState();
+  }
   if (runtime.proxyDispose !== null || runtime.coreHandle !== null) await teardownRuntime();
 
   runtime.lastError = null;
@@ -1533,6 +1573,10 @@ async function connectInternal(epoch) {
       : (nodesInUse[0]?.name ?? '');
     if (selectedToUse !== '') {
       await selectOnCore(group, selectedToUse);
+    }
+    if (selectFastest) {
+      await selectFastestNode();
+      throwIfCancelled();
     }
     await installProxy(mixedPort);
     throwIfCancelled();
@@ -1796,6 +1840,38 @@ async function selectOnCore(group, name) {
   });
 }
 
+async function selectFastestNode() {
+  throwIfCancelled();
+  const names = activeNodes()
+    .filter((node) => !['direct', 'dns', 'reject'].includes(node.type))
+    .map((node) => node.name);
+  runtime.latency = { results: {}, tested: 0, total: names.length };
+  setPhase('testing');
+  let result;
+  try {
+    result = await probeNodes(names, delayFor, {
+      signal: runtime.connectAbort?.signal,
+      onProgress: (progress) => { runtime.latency = progress; },
+    });
+  } finally {
+    if (runtime.connected) setPhase('connected');
+  }
+  throwIfCancelled();
+  const selected = result.ranked[0];
+  if (selected === undefined && runtime.connected) return;
+  if (selected === undefined) {
+    throw new Error('测速未找到可用节点，请检查网络或更新订阅后重试');
+  }
+  if (selected === undefined) {
+    throw new Error('测速未找到可用节点，请检查网络或更新订阅后重试');
+  }
+  await selectOnCore(runtime.group, selected);
+  throwIfCancelled();
+  state.selected = selected;
+  runtime.exitIp = null;
+  await saveState();
+}
+
 async function measureLatency(name) {
   if (!runtime.connected || runtime.apiPort === null || runtime.secret === null) {
     throw new Error('请先连接后再测速');
@@ -1823,12 +1899,13 @@ async function measureLatency(name) {
   return { results, tested: names.length, total: usable.length };
 }
 
-async function delayFor(name) {
+async function delayFor(name, signal) {
   const params = new URLSearchParams({ timeout: '3000', url: DELAY_URL });
+  const timeout = AbortSignal.timeout(6_000);
   const info = await coreFetch(runtime.apiPort, runtime.secret, `/proxies/${encodeURIComponent(name)}/delay?${params.toString()}`, {
-    signal: AbortSignal.timeout(6_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  return info !== null && typeof info === 'object' && Number.isFinite(info.delay) ? info.delay : null;
+  return info !== null && typeof info === 'object' && Number.isFinite(info.delay) && info.delay > 0 ? info.delay : null;
 }
 
 /** 清空出口检测结果：断开 / 内核崩溃 / 重载后，上一轮的观察不再成立。 */
